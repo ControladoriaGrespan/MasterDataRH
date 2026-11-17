@@ -3342,7 +3342,7 @@ function AcaoFerias({
 function FeriasSaldos({
   rh
 }) {
-  const q = useAsync(() => fetchAll(() => sb.from('v_ferias_periodo_saldo').select('*').order('nome').order('inicio')), []);
+  const q = useAsync(async () => { if (rh) { try { await sb.rpc('manter_periodos_ferias'); } catch (e) {} } return fetchAll(() => sb.from('v_ferias_periodo_saldo').select('*').order('nome').order('inicio')); }, []);
   const [f, setF] = useState({
     q: '',
     sit: 'todos'
@@ -8750,7 +8750,8 @@ async function emitirCertificados({
 }) {
   const JSZip = await carregaJSZip();
   const tec = (t.instrutores || []).map(id => assinantes.find(a => a.id === id)).filter(Boolean);
-  if (!tec.length) throw new Error('Este treinamento não tem técnico responsável. Agende com o técnico responsável escolhido.');
+  const ext = (t.instrutor_externo || '').trim();
+  if (!tec.length && !ext) throw new Error('Este treinamento não tem técnico responsável. Agende com o técnico responsável escolhido.');
   const resp = assinantes.find(a => a.id === t.responsavel_id) || assinantes.find(a => a.tipo === 'responsavel' && a.ativo);
   if (!resp) throw new Error('Cadastre o responsável técnico em “Técnicos e responsáveis”.');
   const detalhes = [...new Set(tec.map(i => i.detalhe).filter(Boolean))];
@@ -8767,7 +8768,7 @@ async function emitirCertificados({
       carga_horaria: t.carga_horaria
     },
     tecnicos: {
-      nomes: tec.map(i => i.nome).join(' / '),
+      nomes: [...tec.map(i => i.nome), ...(ext ? [ext] : [])].join(' / '),
       detalhe: detalhes.join(' / ')
     },
     responsavel: {
@@ -8898,7 +8899,7 @@ function TreinamentoDetalheModal({
     className: "text-xs text-mute"
   }, "Técnico responsável"), React.createElement("div", {
     className: "font-medium"
-  }, nomes(t.instrutores))), React.createElement("div", null, React.createElement("div", {
+  }, [nomes(t.instrutores) === '—' ? null : nomes(t.instrutores), t.instrutor_externo ? t.instrutor_externo + ' (externo)' : null].filter(Boolean).join(' / ') || '—')), React.createElement("div", null, React.createElement("div", {
     className: "text-xs text-mute"
   }, "Lançado por"), React.createElement("div", {
     className: "font-medium"
@@ -9211,6 +9212,8 @@ function TreinamentoModal({
     carga: ''
   });
   const [tec, setTec] = useState(new Set());
+  const [extOn, setExtOn] = useState(false);
+  const [extNome, setExtNome] = useState('');
   const [busca, setBusca] = useState('');
   const [dep, setDep] = useState('');
   const [sel, setSel] = useState(new Set());
@@ -9233,7 +9236,7 @@ function TreinamentoModal({
     visiveis.forEach(p => n.add(p.vinculo_id));
     return n;
   });
-  const pode = !busy && f.titulo.trim() && f.data && f.carga !== '' && tec.size && sel.size && (!dup.length || aceitaDup);
+  const pode = !busy && f.titulo.trim() && f.data && f.carga !== '' && (tec.size || (extOn && extNome.trim())) && (!extOn || extNome.trim()) && sel.size && (!dup.length || aceitaDup);
   const salvar = async finalizar => {
     setBusy(true);
     try {
@@ -9246,7 +9249,8 @@ function TreinamentoModal({
         p_modalidade: 'presencial',
         p_instrutores: [...tec],
         p_responsavel: null,
-        p_finalizar: finalizar
+        p_finalizar: finalizar,
+        p_instrutor_externo: extOn ? extNome.trim() : null
       });
       toast(finalizar ? 'Treinamento registrado para ' + fn0(r.participantes) + ' colaborador(es).' : 'Treinamento agendado com ' + fn0(r.participantes) + ' participante(s). Use “Emissão de certificados” para gerar os certificados.');
       onDone();
@@ -9330,7 +9334,20 @@ function TreinamentoModal({
     })
   }), " ", a.nome)), !tecnicos.length && React.createElement("span", {
     className: "text-mute"
-  }, "Cadastre em “Técnicos e responsáveis”."))), dup.length > 0 && React.createElement("div", {
+  }, "Cadastre em “Técnicos e responsáveis”."), React.createElement("label", {
+    className: "flex items-center gap-1.5"
+  }, React.createElement("input", {
+    type: "checkbox",
+    checked: extOn,
+    onChange: () => setExtOn(v => !v)
+  }), " Técnico externo")), extOn && React.createElement("div", {
+    className: "mt-2"
+  }, React.createElement(Input, {
+    value: extNome,
+    placeholder: "Nome do técnico externo",
+    maxLength: 120,
+    onChange: e => setExtNome(e.target.value)
+  }))), dup.length > 0 && React.createElement("div", {
     className: "rounded border border-acento/50 bg-acento/5 p-3"
   }, React.createElement("b", null, "Atenção: já existe um treinamento com este título nesta data"), " (", dup.map(d => fn0(d.participantes) + ' participante(s)').join('; '), "). Pode ser lançamento em duplicidade.", React.createElement("label", {
     className: "flex gap-2 mt-2"
@@ -11306,7 +11323,7 @@ function DashboardDP({
     onClose: () => setPessoa(null)
   }));
 }
-const APP_VERSAO = '2026-11-19 (migrações até a 025)';
+const APP_VERSAO = '2026-11-20 (migrações até a 027)';
 const MENU = {
   get admin_rh() { return MENU.admin; },
   seg_trabalho: [['painel', 'Painel'], ['colaboradores', 'Colaboradores']],
