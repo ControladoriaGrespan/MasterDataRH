@@ -285,6 +285,13 @@ function baixar(rows, nome, fmt) {
     XLSX.writeFile(wb, nome + '.xlsx');
   }
 }
+const linkFerias = id => location.href.split('#')[0] + '#/ferias/' + id;
+const msgFeriasZap = (tpl, d) => {
+  const link = d.id ? linkFerias(d.id) : '';
+  let t = tpl.replace('{gestor}', (d.gestor || '').split(' ')[0]).replace('{colaborador}', d.colaborador).replace('{inicio}', fd(d.inicio));
+  if (link) t = t.includes('{link}') ? t.replace('{link}', link) : t + '\n\nAbrir a solicitação para confirmar: ' + link;
+  return t;
+};
 const waLink = (tel, texto) => `https://wa.me/${dig(tel)}?text=${encodeURIComponent(texto)}`;
 const L = {
   classif: {
@@ -2949,7 +2956,8 @@ function NovaSolicitacao({
   }, dias ? `${dias} dias corridos. ` : '', "Regras: parcelas de no mínimo 5 dias, até 3 por período, uma delas com 14 dias ou mais.")));
 }
 function Ferias({
-  perfil
+  perfil,
+  abrirId
 }) {
   const rh = ehPessoal(perfil.papel);
   const {
@@ -2976,6 +2984,7 @@ function Ferias({
     onChange: setAba
   }), aba === 'sol' && React.createElement(FeriasLista, {
     perfil: perfil,
+    abrirId: abrirId,
     onChanged: alr.reload
   }), aba === 'saldos' && React.createElement(FeriasSaldos, {
     rh: rh
@@ -3001,7 +3010,8 @@ const ORD_FERIAS = {
 };
 function FeriasLista({
   perfil,
-  onChanged
+  onChanged,
+  abrirId
 }) {
   const rh = ehPessoal(perfil.papel);
   const {
@@ -3015,8 +3025,16 @@ function FeriasLista({
     sit: '',
     mes: '',
     gestor: '',
-    futuras: false
+    futuras: false,
+    ano: '2027',
+    fid: abrirId || ''
   });
+  useEffect(() => {
+    setF(o => ({
+      ...o,
+      fid: abrirId || ''
+    }));
+  }, [abrirId]);
   const [page, setPage] = useState(0);
   const [acao, setAcao] = useState(null);
   const q = useAsync(() => fetchAll(() => sb.from('v_ferias_lista').select('*').order('data_inicio', {
@@ -3024,7 +3042,8 @@ function FeriasLista({
   }).order('ferias_id')), []);
   const hoje = hojeISO();
   const ord = useOrdem(null, () => setPage(0));
-  const rows = useMemo(() => ord.aplica((q.data || []).filter(r => (!f.sit || (f.sit === 'aguardando' ? r.alerta_double_check : r.situacao === f.sit)) && (!f.gestor || String(r.gestor_id) === f.gestor) && (!f.futuras || r.data_inicio > hoje) && (!f.mes || r.data_inicio <= ultimoDiaMes(f.mes) && r.data_fim >= f.mes + '-01') && (!f.q || norm(r.nome).includes(norm(f.q)) || r.matricula.includes(f.q))), ORD_FERIAS), [q.data, f, ord.o]);
+  const anosLista = useMemo(() => [...new Set([...(q.data || []).map(r => String(r.data_inicio).slice(0, 4)), '2027'])].sort(), [q.data]);
+  const rows = useMemo(() => ord.aplica((q.data || []).filter(r => f.fid ? String(r.ferias_id) === String(f.fid) : (!f.ano || f.mes || String(r.data_inicio).slice(0, 4) === f.ano) && (!f.sit || (f.sit === 'aguardando' ? r.alerta_double_check : r.situacao === f.sit)) && (!f.gestor || String(r.gestor_id) === f.gestor) && (!f.futuras || r.data_inicio > hoje) && (!f.mes || r.data_inicio <= ultimoDiaMes(f.mes) && r.data_fim >= f.mes + '-01') && (!f.q || norm(r.nome).includes(norm(f.q)) || r.matricula.includes(f.q))), ORD_FERIAS), [q.data, f, ord.o]);
   const gestoresLista = useMemo(() => [...new Map((q.data || []).filter(r => r.gestor_id).map(r => [r.gestor_id, r.gestor])).entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]), 'pt-BR')), [q.data]);
   const mesesAnt = Number(params.double_check_meses_antecedencia || 2);
   const refresh = () => {
@@ -3043,7 +3062,12 @@ function FeriasLista({
   };
   const whats = r => {
     const tpl = params.whatsapp_mensagem || 'Lembrete: confirme no sistema as férias de {colaborador} com início em {inicio}.';
-    return waLink(r.gestor_telefone, tpl.replace('{gestor}', (r.gestor || '').split(' ')[0]).replace('{colaborador}', r.nome).replace('{inicio}', fd(r.data_inicio)));
+    return waLink(r.gestor_telefone, msgFeriasZap(tpl, {
+      gestor: r.gestor,
+      colaborador: r.nome,
+      inicio: r.data_inicio,
+      id: r.ferias_id
+    }));
   };
   const pagina = rows.slice(page * 50, page * 50 + 50);
   const meuGestor = perfil.gestor_id;
@@ -3063,7 +3087,28 @@ function FeriasLista({
     },
     "aria-label": "Buscar",
     className: "w-56"
-  }), React.createElement(Select, {
+  }), React.createElement("div", {
+    className: "flex items-center gap-2 text-sm"
+  }, React.createElement("span", {
+    className: "text-mute whitespace-nowrap"
+  }, "Competência (ano)"), React.createElement(Select, {
+    value: f.ano,
+    onChange: e => {
+      setF({
+        ...f,
+        ano: e.target.value,
+        fid: ''
+      });
+      setPage(0);
+    },
+    "aria-label": "Competência (ano) das férias",
+    className: "w-32"
+  }, React.createElement("option", {
+    value: ""
+  }, "Todos"), anosLista.map(a => React.createElement("option", {
+    key: a,
+    value: a
+  }, a)))), React.createElement(Select, {
     value: f.sit,
     onChange: e => {
       setF({
@@ -3142,7 +3187,20 @@ function FeriasLista({
       Excecao: r.excecao ? r.excecao_detalhe : ''
     })), 'ferias_' + hoje, 'xlsx'),
     disabled: !rows.length
-  }, "Exportar Excel")), rh && React.createElement("p", {
+  }, "Exportar Excel")), f.fid && React.createElement("div", {
+    className: "px-3 py-2 text-sm border-b border-line bg-acento/5 flex items-center gap-3",
+    role: "status"
+  }, React.createElement("span", null, "Mostrando só a solicitação nº ", f.fid, " (link recebido)."), React.createElement(Btn, {
+    onClick: () => {
+      setF(o => ({
+        ...o,
+        fid: ''
+      }));
+      if (location.hash !== '#/ferias') location.hash = '#/ferias';
+    }
+  }, "Ver todas")), f.ano && !f.fid && !f.mes && React.createElement("p", {
+    className: "px-3 py-1 text-xs text-mute border-b border-line"
+  }, "Filtrando férias com início em ", f.ano, ". Troque a competência para ver outros anos."), rh && React.createElement("p", {
     className: "px-3 py-2 text-xs text-mute border-b border-line"
   }, "Lembrete por WhatsApp: o botão aparece na coluna Ações das férias aprovadas que aguardam a confirmação do gestor, a partir de ", mesesAnt === 1 ? '1 mês' : mesesAnt + ' meses', " antes do mês do descanso. Use o filtro “Aguardando confirmação do gestor” para listá-las."), q.error && React.createElement(Erro, {
     e: q.error,
@@ -3502,7 +3560,12 @@ function FeriasAlertas({
     className: "btn btn-sec",
     target: "_blank",
     rel: "noopener",
-    href: waLink(tel(a.gestor_id), (params.whatsapp_mensagem || 'Lembrete: confirme as férias de {colaborador} com início em {inicio}.').replace('{gestor}', ((gestores.find(g => g.id === a.gestor_id) || {}).nome || '').split(' ')[0]).replace('{colaborador}', a.nome).replace('{inicio}', fd(a.data_ref)))
+    href: waLink(tel(a.gestor_id), msgFeriasZap(params.whatsapp_mensagem || 'Lembrete: confirme as férias de {colaborador} com início em {inicio}.', {
+      gestor: (gestores.find(g => g.id === a.gestor_id) || {}).nome,
+      colaborador: a.nome,
+      inicio: a.data_ref,
+      id: a.ferias_id
+    }))
   }, "WhatsApp")))))), !rows.length && React.createElement(Vazio, null, "Nenhum alerta.")), React.createElement(Pager, {
     total: rows.length,
     page: page,
@@ -6089,7 +6152,7 @@ function validarLinhas(rows) {
   });
   return out;
 }
-function Importacao() {
+function ImportacaoCarga() {
   const toast = useToast();
   const {
     reload
@@ -6271,6 +6334,155 @@ function Importacao() {
   }, l.ja_existentes), React.createElement("td", {
     className: "text-right"
   }, l.rejeitados))))), log.data && !log.data.length && React.createElement(Vazio, null, "Nenhuma importação realizada.")));
+}
+const LOTE_COLS = ['matricula', 'nome', 'cpf', 'cnpj', 'nascimento', 'tipo', 'cargo', 'cbo', 'insalubridade', 'periculosidade', 'departamento', 'setor', 'publico', 'gestor', 'admissao', 'demissao', 'situacao', 'salario', 'unidade_salario', 'vigencia_salario'];
+const LOTE_ROTULO = {
+  matricula: 'Matrícula', nome: 'Nome', cpf: 'CPF', cnpj: 'CNPJ', nascimento: 'Nascimento', tipo: 'Tipo', cargo: 'Cargo', cbo: 'CBO',
+  insalubridade: 'Insalubridade', periculosidade: 'Periculosidade', departamento: 'Departamento', setor: 'Setor', publico: 'Público',
+  gestor: 'Gestor', admissao: 'Admissão', demissao: 'Demissão', situacao: 'Situação', salario: 'Salário', unidade_salario: 'Unidade do salário',
+  vigencia_salario: 'Vigência do salário'
+};
+const LOTE_ALIAS = { data_nascimento: 'nascimento', unidade: 'unidade_salario', data_admissao: 'admissao', data_demissao: 'demissao' };
+const LOTE_DATAS = ['nascimento', 'admissao', 'demissao', 'vigencia_salario'];
+const loteCab = s => String(s === null || s === undefined ? '' : s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+function lerAtualizacaoLote(buf) {
+  const wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+  const linhas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: null, raw: true });
+  if (!linhas.length) throw new Error('O arquivo está vazio.');
+  const cab = linhas[0].map(c => {
+    const k = loteCab(c);
+    const a = LOTE_ALIAS[k] || k;
+    return LOTE_COLS.includes(a) ? a : null;
+  });
+  const ignoradas = linhas[0].filter((c, i) => c !== null && String(c).trim() !== '' && !cab[i]).map(String);
+  if (!cab.includes('matricula')) throw new Error('A coluna Matricula é obrigatória: é a chave de busca.');
+  const colunas = [...new Set(cab.filter(Boolean))];
+  const rows = [];
+  for (let i = 1; i < linhas.length; i++) {
+    const l = linhas[i];
+    if (!l || l.every(v => v === null || String(v).trim() === '')) continue;
+    const o = { _linha: i + 1 };
+    cab.forEach((k, j) => {
+      if (!k) return;
+      let v = l[j];
+      if (v === null || v === undefined || String(v).trim() === '') return;
+      if (LOTE_DATAS.includes(k)) v = serialParaISO(v);
+      else if (k === 'salario' && typeof v === 'number') v = v;
+      else v = String(v).trim();
+      if (k === 'cpf' && /^\d{1,11}$/.test(String(v))) v = String(v).padStart(11, '0');
+      if (k === 'cnpj' && /^\d{1,14}$/.test(String(v))) v = String(v).padStart(14, '0');
+      o[k] = v;
+    });
+    rows.push(o);
+  }
+  const vistas = new Map();
+  const duplicadas = [];
+  rows.forEach(r => {
+    const m = r.matricula;
+    if (!m) return;
+    if (vistas.has(m)) duplicadas.push(m);
+    else vistas.set(m, 1);
+  });
+  return { colunas, ignoradas, rows, duplicadas: [...new Set(duplicadas)] };
+}
+function baixarModeloAtualizacao() {
+  const ex = {};
+  LOTE_COLS.forEach(c => { ex[LOTE_ROTULO[c].replace('Matrícula', 'Matricula').replace('Unidade do salário', 'Unidade_salario').replace('Vigência do salário', 'Vigencia_salario').replace('Admissão', 'Admissao').replace('Demissão', 'Demissao').replace('Situação', 'Situacao').replace('Salário', 'Salario').replace('Público', 'Publico')] = ''; });
+  const l1 = { ...ex }; l1.Matricula = '123'; l1.Cargo = 'Operador de Produção II';
+  const l2 = { ...ex }; l2.Matricula = '456'; l2.Insalubridade = 'Sim'; l2.Salario = 3500.5; l2.Unidade_salario = 'Mensal';
+  baixar([l1, l2], 'modelo_atualizacao_colaboradores', 'xlsx');
+}
+function AtualizacaoMassa() {
+  const toast = useToast();
+  const { reload } = useLook();
+  const [arq, setArq] = useState(null);
+  const [sim, setSim] = useState(null);
+  const [fim, setFim] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [prog, setProg] = useState('');
+  const [filtro, setFiltro] = useState('todas');
+  const log = useAsync(() => run(sb.from('atualizacao_lote_log').select('id,arquivo,executado_em,executado_por_nome,total,atualizadas,sem_alteracao,rejeitadas,colunas').order('id', { ascending: false }).limit(10)), []);
+  const abrir = async file => {
+    if (!file) return;
+    setSim(null);
+    setFim(null);
+    try {
+      const r = lerAtualizacaoLote(await file.arrayBuffer());
+      setArq({ nome: file.name, ...r });
+    } catch (e) {
+      setArq(null);
+      toast('Não foi possível ler o arquivo: ' + e.message, 'erro');
+    }
+  };
+  const enviar = async simular => {
+    setBusy(true);
+    const acc = { total: 0, atualizadas: 0, sem_alteracao: 0, rejeitadas: 0, linhas: [] };
+    try {
+      for (let i = 0; i < arq.rows.length; i += 200) {
+        setProg((simular ? 'Simulando' : 'Aplicando') + ' linhas ' + (i + 1) + ' a ' + Math.min(arq.rows.length, i + 200) + ' de ' + arq.rows.length + '…');
+        const r = await rpc('atualizar_colaboradores_lote', { p_rows: arq.rows.slice(i, i + 200), p_simular: simular, p_arquivo: arq.nome });
+        acc.total += r.total; acc.atualizadas += r.atualizadas; acc.sem_alteracao += r.sem_alteracao; acc.rejeitadas += r.rejeitadas;
+        acc.linhas = acc.linhas.concat(r.linhas);
+      }
+      if (simular) { setSim(acc); setFim(null); setFiltro('todas'); }
+      else { setFim(acc); setSim(null); toast('Atualização aplicada: ' + fn0(acc.atualizadas) + ' colaborador(es) alterado(s).'); log.reload(); reload(); }
+    } catch (e) {
+      toast(/atualizar_colaboradores_lote|schema cache/i.test(String(e && e.message)) ? 'O banco ainda não tem a migração 028. Rode a 028 no Supabase de PRODUÇÃO.' : traduzErro(e), 'erro');
+      if (!simular && acc.linhas.length) setFim(acc);
+    } finally {
+      setBusy(false);
+      setProg('');
+    }
+  };
+  const res = fim || sim;
+  const linhasVis = res ? res.linhas.filter(l => filtro === 'todas' || l.status === filtro) : [];
+  const exporta = () => baixar(res.linhas.map(l => ({
+    Linha: l.linha, Matricula: l.matricula, Nome: l.nome || '', Situacao: l.status === 'atualizada' ? 'Atualizada' : l.status === 'rejeitada' ? 'Rejeitada' : 'Sem alteração',
+    Alteracoes: (l.alteracoes || []).map(a => a.campo + ': ' + (a.antes === null || a.antes === undefined ? '—' : a.antes) + ' → ' + (a.depois === null || a.depois === undefined ? '—' : a.depois)).join(' | '),
+    Avisos: (l.avisos || []).join(' | '), Erro: l.erro || ''
+  })), (fim ? 'resultado_atualizacao_' : 'simulacao_atualizacao_') + hojeISO(), 'xlsx');
+  return React.createElement("div", null, React.createElement("div", { className: "panel p-5 max-w-5xl" },
+    React.createElement("p", { className: "text-sm mb-3" }, "Atualiza colaboradores já cadastrados. ", React.createElement("b", null, "Matrícula é a chave e é obrigatória"), ". Só as colunas que estiverem na planilha são alteradas; célula em branco mantém o valor atual. Para apagar CBO, Setor, Gestor ou CNPJ, escreva ", React.createElement("code", null, "#LIMPAR"), " na célula."),
+    React.createElement("div", { className: "flex flex-wrap items-center gap-3" },
+      React.createElement("label", { className: "btn btn-pri cursor-pointer" }, "Escolher arquivo", React.createElement("input", { type: "file", accept: ".xls,.xlsx,.csv", className: "sr-only", disabled: busy, onChange: e => { abrir(e.target.files[0]); e.target.value = ''; } })),
+      React.createElement(Btn, { onClick: baixarModeloAtualizacao }, "Baixar modelo (Excel)"),
+      arq && React.createElement("span", { className: "text-sm" }, arq.nome)),
+    arq && React.createElement("div", { className: "mt-4 text-sm" },
+      React.createElement("p", null, React.createElement("b", null, fn0(arq.rows.length)), " linha(s) lidas. Colunas que serão atualizadas:"),
+      React.createElement("div", { className: "flex flex-wrap gap-1.5 mt-1" }, arq.colunas.map(c => React.createElement(Badge, { key: c, tone: c === 'matricula' ? undefined : 'ok' }, LOTE_ROTULO[c] + (c === 'matricula' ? ' (chave)' : '')))),
+      arq.ignoradas.length > 0 && React.createElement("p", { className: "mt-2 text-amber" }, "Colunas não reconhecidas (ignoradas): ", arq.ignoradas.join(', '), "."),
+      arq.duplicadas.length > 0 && React.createElement("p", { className: "mt-2 text-danger", role: "alert" }, "Matrícula repetida no arquivo: ", arq.duplicadas.slice(0, 15).join(', '), arq.duplicadas.length > 15 ? '…' : '', ". Deixe uma linha por matrícula."),
+      !arq.rows.length && React.createElement("p", { className: "mt-2 text-danger" }, "Nenhuma linha preenchida."),
+      React.createElement("div", { className: "mt-3 flex flex-wrap items-center gap-3" },
+        React.createElement(Btn, { kind: "pri", disabled: busy || !arq.rows.length || arq.duplicadas.length > 0, onClick: () => enviar(true), title: "Mostra o que mudaria, sem gravar nada" }, "1. Simular (não grava)"),
+        React.createElement(Btn, { kind: "pri", disabled: busy || !sim || sim.atualizadas === 0, onClick: () => enviar(false), title: "Só habilita depois de uma simulação" }, "2. Aplicar alterações" + (sim ? ' (' + fn0(sim.atualizadas) + ')' : '')),
+        busy && React.createElement("span", { className: "text-mute" }, prog || 'Processando…'))),
+    res && React.createElement("div", { className: "mt-5" },
+      React.createElement("div", { className: "rounded border border-line p-3 text-sm flex flex-wrap gap-x-6 gap-y-1", role: "status" },
+        React.createElement("b", null, fim ? 'Resultado (gravado)' : 'Simulação (nada foi gravado)'),
+        React.createElement("span", null, fn0(res.atualizadas), fim ? " alterada(s)" : " serão alterada(s)"),
+        React.createElement("span", null, fn0(res.sem_alteracao), " sem alteração"),
+        React.createElement("span", { className: res.rejeitadas ? 'text-danger' : '' }, fn0(res.rejeitadas), " rejeitada(s)")),
+      React.createElement("div", { className: "flex flex-wrap items-center gap-3 mt-3" },
+        React.createElement(Select, { value: filtro, onChange: e => setFiltro(e.target.value), "aria-label": "Filtrar resultado", className: "w-56" },
+          React.createElement("option", { value: "todas" }, "Todas as linhas"), React.createElement("option", { value: "atualizada" }, "Só alterações"), React.createElement("option", { value: "rejeitada" }, "Só rejeitadas"), React.createElement("option", { value: "sem_alteracao" }, "Sem alteração")),
+        React.createElement(Btn, { onClick: exporta }, "Baixar conferência (Excel)")),
+      React.createElement("div", { className: "overflow-x-auto mt-2" }, React.createElement("table", { className: "tbl" },
+        React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Linha"), React.createElement("th", null, "Matrícula"), React.createElement("th", null, "Colaborador"), React.createElement("th", null, "Situação"), React.createElement("th", null, "O que muda / motivo"))),
+        React.createElement("tbody", null, linhasVis.slice(0, 300).map((l, i) => React.createElement("tr", { key: i },
+          React.createElement("td", { className: "tabular-nums" }, l.linha), React.createElement("td", null, l.matricula), React.createElement("td", null, l.nome || '—'),
+          React.createElement("td", null, l.status === 'atualizada' ? React.createElement(Badge, { tone: "ok" }, fim ? 'Atualizada' : 'Vai atualizar') : l.status === 'rejeitada' ? React.createElement(Badge, { tone: "aviso" }, "Rejeitada") : React.createElement(Badge, null, "Sem alteração")),
+          React.createElement("td", null, l.erro ? React.createElement("span", { className: "text-danger" }, l.erro) : React.createElement(React.Fragment, null, (l.alteracoes || []).map((a, j) => React.createElement("div", { key: j }, React.createElement("b", null, a.campo), ": ", a.antes === null || a.antes === undefined ? '—' : String(a.antes), " → ", a.depois === null || a.depois === undefined ? '—' : String(a.depois))), (l.avisos || []).map((a, j) => React.createElement("div", { key: 'v' + j, className: "text-amber" }, "Aviso: ", a)))))))),
+        linhasVis.length > 300 && React.createElement("p", { className: "text-xs text-mute mt-1" }, "Mostrando as 300 primeiras; baixe a conferência para ver todas."),
+        !linhasVis.length && React.createElement(Vazio, null, "Nada neste filtro.")))),
+  React.createElement("div", { className: "panel mt-4 max-w-5xl" }, React.createElement("div", { className: "p-3 border-b border-line font-medium text-sm" }, "Últimas atualizações em massa"),
+    React.createElement("table", { className: "tbl" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Quando"), React.createElement("th", null, "Arquivo"), React.createElement("th", null, "Por"), React.createElement("th", { className: "text-right" }, "Linhas"), React.createElement("th", { className: "text-right" }, "Alteradas"), React.createElement("th", { className: "text-right" }, "Rejeitadas"))),
+      React.createElement("tbody", null, (log.data || []).map(l => React.createElement("tr", { key: l.id }, React.createElement("td", null, new Date(l.executado_em).toLocaleString('pt-BR')), React.createElement("td", null, l.arquivo), React.createElement("td", null, l.executado_por_nome), React.createElement("td", { className: "text-right" }, l.total), React.createElement("td", { className: "text-right" }, l.atualizadas), React.createElement("td", { className: "text-right" }, l.rejeitadas))))),
+    log.data && !log.data.length && React.createElement(Vazio, null, "Nenhuma atualização em massa realizada.")));
+}
+function Importacao() {
+  const [aba, setAba] = useState('carga');
+  return React.createElement("div", null, React.createElement(Tabs, { itens: [['carga', 'Carga de colaboradores'], ['lote', 'Atualização em massa']], valor: aba, onChange: setAba }), aba === 'carga' ? React.createElement(ImportacaoCarga, null) : React.createElement(React.Fragment, null, React.createElement(PageHead, { title: "Atualização em massa de colaboradores", sub: "Altere qualquer dado do cadastro por planilha, usando a matrícula como chave. Sempre simule antes de aplicar." }), React.createElement(AtualizacaoMassa, null)));
 }
 function CadTabela({
   tabela,
@@ -11323,7 +11535,7 @@ function DashboardDP({
     onClose: () => setPessoa(null)
   }));
 }
-const APP_VERSAO = '2026-11-20 (migrações até a 027)';
+const APP_VERSAO = '2026-11-20 (migrações até a 028)';
 const MENU = {
   get admin_rh() { return MENU.admin; },
   seg_trabalho: [['painel', 'Painel'], ['colaboradores', 'Colaboradores']],
@@ -11339,7 +11551,9 @@ function Shell({
   const [senha, setSenha] = useState(false);
   const rota = useHash();
   const itens = MENU[perfil.papel] || MENU.gestor;
-  const atual = itens.some(i => i[0] === rota) ? rota : itens[0][0];
+  const rotaBase = rota.split('/')[0];
+  const rotaArg = rota.split('/')[1] || '';
+  const atual = itens.some(i => i[0] === rotaBase) ? rotaBase : itens[0][0];
   const tela = {
     painel: React.createElement(Painel, {
       perfil: perfil
@@ -11348,7 +11562,8 @@ function Shell({
       perfil: perfil
     }),
     ferias: React.createElement(Ferias, {
-      perfil: perfil
+      perfil: perfil,
+      abrirId: /^\d+$/.test(rotaArg) ? rotaArg : ''
     }),
     experiencia: React.createElement(Experiencia, {
       perfil: perfil
