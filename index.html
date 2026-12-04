@@ -6401,7 +6401,8 @@ function AtualizacaoMassa() {
   const [busy, setBusy] = useState(false);
   const [prog, setProg] = useState('');
   const [filtro, setFiltro] = useState('todas');
-  const log = useAsync(() => run(sb.from('atualizacao_lote_log').select('id,arquivo,executado_em,executado_por_nome,total,atualizadas,sem_alteracao,rejeitadas,colunas').order('id', { ascending: false }).limit(10)), []);
+  const [dataIni, setDataIni] = useState(hojeISO());
+  const log = useAsync(() => run(sb.from('atualizacao_lote_log').select('id,arquivo,data_inicio,executado_em,executado_por_nome,total,atualizadas,sem_alteracao,rejeitadas,colunas').order('id', { ascending: false }).limit(10)), []);
   const abrir = async file => {
     if (!file) return;
     setSim(null);
@@ -6420,14 +6421,14 @@ function AtualizacaoMassa() {
     try {
       for (let i = 0; i < arq.rows.length; i += 200) {
         setProg((simular ? 'Simulando' : 'Aplicando') + ' linhas ' + (i + 1) + ' a ' + Math.min(arq.rows.length, i + 200) + ' de ' + arq.rows.length + '…');
-        const r = await rpc('atualizar_colaboradores_lote', { p_rows: arq.rows.slice(i, i + 200), p_simular: simular, p_arquivo: arq.nome });
+        const r = await rpc('atualizar_colaboradores_lote', { p_rows: arq.rows.slice(i, i + 200), p_simular: simular, p_arquivo: arq.nome, p_data_inicio: dataIni || null });
         acc.total += r.total; acc.atualizadas += r.atualizadas; acc.sem_alteracao += r.sem_alteracao; acc.rejeitadas += r.rejeitadas;
         acc.linhas = acc.linhas.concat(r.linhas);
       }
       if (simular) { setSim(acc); setFim(null); setFiltro('todas'); }
       else { setFim(acc); setSim(null); toast('Atualização aplicada: ' + fn0(acc.atualizadas) + ' colaborador(es) alterado(s).'); log.reload(); reload(); }
     } catch (e) {
-      toast(/atualizar_colaboradores_lote|schema cache/i.test(String(e && e.message)) ? 'O banco ainda não tem a migração 028. Rode a 028 no Supabase de PRODUÇÃO.' : traduzErro(e), 'erro');
+      toast(/atualizar_colaboradores_lote|schema cache/i.test(String(e && e.message)) ? 'O banco ainda não tem a migração 029 (data de início). Rode a 028 e a 029 no Supabase de PRODUÇÃO.' : traduzErro(e), 'erro');
       if (!simular && acc.linhas.length) setFim(acc);
     } finally {
       setBusy(false);
@@ -6448,6 +6449,10 @@ function AtualizacaoMassa() {
       React.createElement(Btn, { onClick: baixarModeloAtualizacao }, "Baixar modelo (Excel)"),
       arq && React.createElement("span", { className: "text-sm" }, arq.nome)),
     arq && React.createElement("div", { className: "mt-4 text-sm" },
+      React.createElement("div", { className: "flex flex-wrap items-center gap-2 mb-3" },
+        React.createElement("label", { htmlFor: "lote-data-ini", className: "font-medium" }, "Data de início das alterações"),
+        React.createElement(Input, { id: "lote-data-ini", type: "date", value: dataIni, max: hojeISO(), className: "w-44", onChange: e => { setDataIni(e.target.value); setSim(null); } }),
+        React.createElement("span", { className: "text-mute" }, dataIni && dataIni < hojeISO() ? 'Retroativo: o salário passa a valer desde ' + fd(dataIni) + ' e o Histórico registra essa data.' : 'Hoje. Para um dissídio, por exemplo, informe 01/09.')),
       React.createElement("p", null, React.createElement("b", null, fn0(arq.rows.length)), " linha(s) lidas. Colunas que serão atualizadas:"),
       React.createElement("div", { className: "flex flex-wrap gap-1.5 mt-1" }, arq.colunas.map(c => React.createElement(Badge, { key: c, tone: c === 'matricula' ? undefined : 'ok' }, LOTE_ROTULO[c] + (c === 'matricula' ? ' (chave)' : '')))),
       arq.ignoradas.length > 0 && React.createElement("p", { className: "mt-2 text-amber" }, "Colunas não reconhecidas (ignoradas): ", arq.ignoradas.join(', '), "."),
@@ -6459,7 +6464,7 @@ function AtualizacaoMassa() {
         busy && React.createElement("span", { className: "text-mute" }, prog || 'Processando…'))),
     res && React.createElement("div", { className: "mt-5" },
       React.createElement("div", { className: "rounded border border-line p-3 text-sm flex flex-wrap gap-x-6 gap-y-1", role: "status" },
-        React.createElement("b", null, fim ? 'Resultado (gravado)' : 'Simulação (nada foi gravado)'),
+        React.createElement("b", null, fim ? 'Resultado (gravado)' : 'Simulação (nada foi gravado)', dataIni ? ' · início em ' + fd(dataIni) : ''),
         React.createElement("span", null, fn0(res.atualizadas), fim ? " alterada(s)" : " serão alterada(s)"),
         React.createElement("span", null, fn0(res.sem_alteracao), " sem alteração"),
         React.createElement("span", { className: res.rejeitadas ? 'text-danger' : '' }, fn0(res.rejeitadas), " rejeitada(s)")),
@@ -6476,13 +6481,13 @@ function AtualizacaoMassa() {
         linhasVis.length > 300 && React.createElement("p", { className: "text-xs text-mute mt-1" }, "Mostrando as 300 primeiras; baixe a conferência para ver todas."),
         !linhasVis.length && React.createElement(Vazio, null, "Nada neste filtro.")))),
   React.createElement("div", { className: "panel mt-4 max-w-5xl" }, React.createElement("div", { className: "p-3 border-b border-line font-medium text-sm" }, "Últimas atualizações em massa"),
-    React.createElement("table", { className: "tbl" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Quando"), React.createElement("th", null, "Arquivo"), React.createElement("th", null, "Por"), React.createElement("th", { className: "text-right" }, "Linhas"), React.createElement("th", { className: "text-right" }, "Alteradas"), React.createElement("th", { className: "text-right" }, "Rejeitadas"))),
-      React.createElement("tbody", null, (log.data || []).map(l => React.createElement("tr", { key: l.id }, React.createElement("td", null, new Date(l.executado_em).toLocaleString('pt-BR')), React.createElement("td", null, l.arquivo), React.createElement("td", null, l.executado_por_nome), React.createElement("td", { className: "text-right" }, l.total), React.createElement("td", { className: "text-right" }, l.atualizadas), React.createElement("td", { className: "text-right" }, l.rejeitadas))))),
+    React.createElement("table", { className: "tbl" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "Quando"), React.createElement("th", null, "Arquivo"), React.createElement("th", null, "Início"), React.createElement("th", null, "Por"), React.createElement("th", { className: "text-right" }, "Linhas"), React.createElement("th", { className: "text-right" }, "Alteradas"), React.createElement("th", { className: "text-right" }, "Rejeitadas"))),
+      React.createElement("tbody", null, (log.data || []).map(l => React.createElement("tr", { key: l.id }, React.createElement("td", null, new Date(l.executado_em).toLocaleString('pt-BR')), React.createElement("td", null, l.arquivo), React.createElement("td", null, l.data_inicio ? fd(l.data_inicio) : '—'), React.createElement("td", null, l.executado_por_nome), React.createElement("td", { className: "text-right" }, l.total), React.createElement("td", { className: "text-right" }, l.atualizadas), React.createElement("td", { className: "text-right" }, l.rejeitadas))))),
     log.data && !log.data.length && React.createElement(Vazio, null, "Nenhuma atualização em massa realizada.")));
 }
 function Importacao() {
   const [aba, setAba] = useState('carga');
-  return React.createElement("div", null, React.createElement(Tabs, { itens: [['carga', 'Carga de colaboradores'], ['lote', 'Atualização em massa']], valor: aba, onChange: setAba }), aba === 'carga' ? React.createElement(ImportacaoCarga, null) : React.createElement(React.Fragment, null, React.createElement(PageHead, { title: "Atualização em massa de colaboradores", sub: "Altere qualquer dado do cadastro por planilha, usando a matrícula como chave. Sempre simule antes de aplicar." }), React.createElement(AtualizacaoMassa, null)));
+  return React.createElement("div", null, React.createElement(Tabs, { itens: [['carga', 'Carga de colaboradores'], ['lote', 'Atualização em massa']], valor: aba, onChange: setAba }), aba === 'carga' ? React.createElement(ImportacaoCarga, null) : React.createElement(React.Fragment, null, React.createElement(PageHead, { title: "Atualização em massa de colaboradores", sub: "Altere qualquer dado do cadastro por planilha, usando a matrícula como chave. Informe a data de início (hoje ou passada) e sempre simule antes de aplicar." }), React.createElement(AtualizacaoMassa, null)));
 }
 function CadTabela({
   tabela,
@@ -11535,7 +11540,7 @@ function DashboardDP({
     onClose: () => setPessoa(null)
   }));
 }
-const APP_VERSAO = '2026-11-20 (migrações até a 028)';
+const APP_VERSAO = '2026-11-20 (migrações até a 029)';
 const MENU = {
   get admin_rh() { return MENU.admin; },
   seg_trabalho: [['painel', 'Painel'], ['colaboradores', 'Colaboradores']],
