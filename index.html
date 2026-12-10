@@ -2694,18 +2694,40 @@ function ImplantarModal({
     abono: String(p.dias_abono || 0),
     faltas: String(p.faltas_injustificadas || 0)
   });
+  const [dt, setDt] = useState({
+    inicio: String(p.inicio).slice(0, 10),
+    fim: String(p.fim).slice(0, 10),
+    conc: String(p.concessivo_fim).slice(0, 10)
+  });
+  const mudouDatas = dt.inicio !== String(p.inicio).slice(0, 10) || dt.fim !== String(p.fim).slice(0, 10) || dt.conc !== String(p.concessivo_fim).slice(0, 10);
+  // ao mudar o início, sugere fim (+12 meses − 1 dia) e concessivo (+24 meses − 1 dia); continuam editáveis
+  const sugere = ini => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ini)) return {};
+    const d = new Date(ini + 'T00:00:00Z');
+    const f = n => new Date(Date.UTC(d.getUTCFullYear() + n, d.getUTCMonth(), d.getUTCDate() - 1)).toISOString().slice(0, 10);
+    return {
+      fim: f(1),
+      conc: f(2)
+    };
+  };
   const salvar = async () => {
     try {
+      if (mudouDatas) await rpc('ajustar_periodo_ferias', {
+        p_periodo: p.periodo_id,
+        p_inicio: dt.inicio,
+        p_fim: dt.fim,
+        p_concessivo: dt.conc
+      });
       await rpc('implantar_periodo', {
         p_periodo: p.periodo_id,
         p_gozados: Number(v.gozados),
         p_abono: Number(v.abono),
         p_faltas: Number(v.faltas)
       });
-      toast('Saldo do período registrado.');
+      toast(mudouDatas ? 'Período e saldo registrados.' : 'Saldo do período registrado.');
       onDone();
     } catch (e) {
-      toast(traduzErro(e), 'erro');
+      toast(/ajustar_periodo_ferias|schema cache/i.test(String(e && e.message)) ? 'O banco ainda não tem a migração 032. Rode a 032 no Supabase de PRODUÇÃO.' : traduzErro(e), 'erro');
     }
   };
   return React.createElement(Modal, {
@@ -2720,6 +2742,38 @@ function ImplantarModal({
   }, React.createElement("p", {
     className: "text-sm text-mute mb-3"
   }, "Informe o que já foi gozado antes do sistema. O direito é calculado pelas faltas injustificadas (CLT, art. 130)."), React.createElement("div", {
+    className: "grid grid-cols-3 gap-3 mb-3"
+  }, React.createElement(Field, {
+    label: "Início do período"
+  }, React.createElement(Input, {
+    type: "date",
+    value: dt.inicio,
+    onChange: e => setDt({
+      inicio: e.target.value,
+      ...sugere(e.target.value)
+    })
+  })), React.createElement(Field, {
+    label: "Fim do período"
+  }, React.createElement(Input, {
+    type: "date",
+    value: dt.fim,
+    onChange: e => setDt({
+      ...dt,
+      fim: e.target.value
+    })
+  })), React.createElement(Field, {
+    label: "Concessivo até"
+  }, React.createElement(Input, {
+    type: "date",
+    value: dt.conc,
+    onChange: e => setDt({
+      ...dt,
+      conc: e.target.value
+    })
+  }))), mudouDatas && React.createElement("p", {
+    className: "text-xs text-amber mb-3",
+    role: "status"
+  }, "As datas do período serão alteradas (ficam registradas no Histórico do colaborador). Ao mudar o início, fim e concessivo são sugeridos de novo; ajuste se precisar."), React.createElement("div", {
     className: "grid grid-cols-3 gap-3"
   }, React.createElement(Field, {
     label: "Faltas injustificadas"
@@ -3006,6 +3060,7 @@ const ultimoDiaMes = ym => {
 };
 const ORD_FERIAS = {
   colaborador: r => r.nome,
+  periodo: r => r.data_inicio,
   situacao: r => L.ferias[r.situacao]
 };
 function FeriasLista({
@@ -3212,7 +3267,10 @@ function FeriasLista({
   }, React.createElement("thead", null, React.createElement("tr", null, React.createElement(ThOrd, {
     k: "colaborador",
     ord: ord
-  }, "Colaborador"), React.createElement("th", null, "Período"), React.createElement(ThOrd, {
+  }, "Colaborador"), React.createElement(ThOrd, {
+    k: "periodo",
+    ord: ord
+  }, "Período"), React.createElement(ThOrd, {
     k: "situacao",
     ord: ord
   }, "Situação"), React.createElement("th", null, "Double check"), React.createElement("th", null, "Ações"))), React.createElement("tbody", null, pagina.map(r => {
@@ -3400,6 +3458,11 @@ function AcaoFerias({
 function FeriasSaldos({
   rh
 }) {
+  const {
+    deps,
+    gestores
+  } = useLook();
+  const [novo, setNovo] = useState(false);
   const q = useAsync(async () => { if (rh) { try { await sb.rpc('manter_periodos_ferias'); } catch (e) {} } return fetchAll(() => sb.from('v_ferias_periodo_saldo').select('*').order('nome').order('inicio')); }, []);
   const [f, setF] = useState({
     q: '',
@@ -3441,7 +3504,29 @@ function FeriasSaldos({
     value: "curso"
   }, "Em curso"), React.createElement("option", {
     value: "pendente"
-  }, "Concluídos sem implantação"))), q.error && React.createElement(Erro, {
+  }, "Concluídos sem implantação")), React.createElement(Btn, {
+    disabled: !rows.length,
+    onClick: () => baixar(rows.map(p => ({
+      Matricula: p.matricula,
+      Colaborador: p.nome,
+      Departamento: (deps.find(d => d.id === p.departamento_id) || {}).nome || '',
+      Gestor: (gestores.find(g => g.id === p.gestor_id) || {}).nome || '',
+      Periodo_inicio: fd(p.inicio),
+      Periodo_fim: fd(p.fim),
+      Concessivo_ate: fd(p.concessivo_fim),
+      Situacao: p.completo ? 'Concluído' : 'Em curso',
+      Faltas: p.faltas_injustificadas,
+      Direito: p.completo ? p.dias_direito : p.dias_direito_previsto,
+      Direito_previsto: p.completo ? 'Não' : 'Sim',
+      Gozados: p.dias_gozados,
+      Abono: p.dias_abono,
+      Programados: p.dias_programados,
+      Saldo_livre: p.completo && !p.implantado ? '' : p.saldo_livre,
+      Implantado: p.implantado ? 'Sim' : 'Não'
+    })), 'saldos_por_periodo_' + hojeISO(), 'xlsx')
+  }, "Exportar Excel"), rh && React.createElement(Btn, {
+    onClick: () => setNovo(true)
+  }, "Novo período aquisitivo")), q.error && React.createElement(Erro, {
     e: q.error,
     onRetry: q.reload
   }), q.loading && !q.data ? React.createElement(Spinner, null) : React.createElement("div", {
@@ -3493,6 +3578,12 @@ function FeriasSaldos({
     page: page,
     size: 50,
     onPage: setPage
+  }), novo && React.createElement(NovoPeriodoModal, {
+    onClose: () => setNovo(false),
+    onDone: () => {
+      setNovo(false);
+      q.reload();
+    }
   }), imp && React.createElement(ImplantarModal, {
     p: imp,
     onClose: () => setImp(null),
@@ -3501,6 +3592,157 @@ function FeriasSaldos({
       q.reload();
     }
   }));
+}
+function NovoPeriodoModal({
+  onClose,
+  onDone
+}) {
+  const toast = useToast();
+  const {
+    params
+  } = useLook();
+  const controle = params.ferias_inicio_controle || '2027-01-01';
+  const q = useAsync(() => fetchAll(() => sb.from('v_colaborador').select('vinculo_id,nome,matricula,data_admissao,ativo').eq('ativo', true).order('vinculo_id')), []);
+  const [busca, setBusca] = useState('');
+  const [sel, setSel] = useState(null);
+  const [existentes, setExistentes] = useState(null);
+  const [ini, setIni] = useState('');
+  const [v, setV] = useState({
+    faltas: '0',
+    gozados: '0',
+    abono: '0'
+  });
+  const [busy, setBusy] = useState(false);
+  const lista = useMemo(() => (q.data || []).filter(r => !busca || norm(r.nome).includes(norm(busca)) || String(r.matricula).includes(busca)).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')).slice(0, 100), [q.data, busca]);
+  useEffect(() => {
+    setIni('');
+    setExistentes(null);
+    if (!sel) return;
+    run(sb.from('ferias_periodo').select('inicio').eq('vinculo_id', Number(sel.vinculo_id))).then(r => setExistentes((r || []).map(x => x.inicio))).catch(() => setExistentes([]));
+  }, [sel && sel.vinculo_id]);
+  // aniversários da admissão cujo período termina antes do controle, ainda dentro do prazo concessivo e ainda não existentes
+  const candidatos = useMemo(() => {
+    if (!sel || !existentes) return [];
+    const hoje = hojeISO();
+    const adm = new Date(sel.data_admissao + 'T00:00:00Z');
+    const out = [];
+    for (let n = 0; n < 60; n++) {
+      const d = new Date(Date.UTC(adm.getUTCFullYear() + n, adm.getUTCMonth(), adm.getUTCDate()));
+      const inicio = d.toISOString().slice(0, 10);
+      if (inicio > hoje) break;
+      const fim = new Date(Date.UTC(d.getUTCFullYear() + 1, d.getUTCMonth(), d.getUTCDate() - 1)).toISOString().slice(0, 10);
+      const conc = new Date(Date.UTC(d.getUTCFullYear() + 2, d.getUTCMonth(), d.getUTCDate() - 1)).toISOString().slice(0, 10);
+      if (fim < controle && conc >= hoje && !existentes.includes(inicio)) out.push({
+        inicio,
+        fim,
+        conc
+      });
+    }
+    return out;
+  }, [sel, existentes, controle]);
+  const salvar = async () => {
+    setBusy(true);
+    try {
+      await rpc('criar_periodo_ferias', {
+        p_vinculo: Number(sel.vinculo_id),
+        p_inicio: ini,
+        p_faltas: Number(v.faltas || 0),
+        p_gozados: Number(v.gozados || 0),
+        p_abono: Number(v.abono || 0)
+      });
+      toast('Período aquisitivo criado.');
+      onDone();
+    } catch (e) {
+      toast(/criar_periodo_ferias|schema cache/i.test(String(e && e.message)) ? 'O banco ainda não tem a migração 031. Rode a 031 no Supabase de PRODUÇÃO.' : traduzErro(e), 'erro');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return React.createElement(Modal, {
+    title: "Novo período aquisitivo",
+    onClose: onClose,
+    footer: React.createElement(React.Fragment, null, React.createElement(Btn, {
+      onClick: onClose
+    }, "Cancelar"), React.createElement(Btn, {
+      kind: "pri",
+      disabled: busy || !sel || !ini,
+      onClick: salvar
+    }, "Criar período"))
+  }, React.createElement("p", {
+    className: "text-sm text-mute mb-3"
+  }, "Cria, para um colaborador, um período anterior ao início do controle (", fd(controle), ") com saldo a gozar: o mesmo que a importação de Saldo anterior, um por vez. Períodos a partir dessa data são gerados automaticamente."), React.createElement(Field, {
+    label: "Colaborador"
+  }, React.createElement(Input, {
+    placeholder: "Buscar por nome ou matrícula",
+    value: busca,
+    onChange: e => setBusca(e.target.value),
+    "aria-label": "Buscar colaborador"
+  })), q.loading && !q.data ? React.createElement(Spinner, null) : React.createElement("div", {
+    role: "listbox",
+    "aria-label": "Colaboradores",
+    className: "border border-line rounded max-h-44 overflow-y-auto mt-1"
+  }, lista.map(r => React.createElement("button", {
+    key: r.vinculo_id,
+    type: "button",
+    role: "option",
+    "aria-selected": !!sel && sel.vinculo_id === r.vinculo_id,
+    onClick: () => setSel(r),
+    className: 'block w-full text-left px-3 py-1.5 text-sm ' + (sel && sel.vinculo_id === r.vinculo_id ? 'bg-brand text-white' : 'hover:bg-black/5')
+  }, r.nome, " · ", r.matricula, " · adm. ", fd(r.data_admissao))), !lista.length && React.createElement("div", {
+    className: "px-3 py-2 text-sm text-mute"
+  }, "Nenhum colaborador.")), sel && React.createElement("div", {
+    className: "mt-3",
+    role: "status"
+  }, React.createElement("p", {
+    className: "text-sm mb-1"
+  }, "Selecionado: ", React.createElement("b", null, sel.nome), " (admissão ", fd(sel.data_admissao), ")"), !existentes ? React.createElement(Spinner, null) : !candidatos.length ? React.createElement("p", {
+    className: "text-sm text-amber"
+  }, "Nenhum período anterior disponível: ou já existem, ou o prazo para gozar já venceu, ou terminam a partir de ", fd(controle), " (gerados automaticamente).") : React.createElement(React.Fragment, null, React.createElement(Field, {
+    label: "Período aquisitivo"
+  }, React.createElement(Select, {
+    value: ini,
+    onChange: e => setIni(e.target.value),
+    "aria-label": "Período aquisitivo"
+  }, React.createElement("option", {
+    value: ""
+  }, "Selecione…"), candidatos.map(c => React.createElement("option", {
+    key: c.inicio,
+    value: c.inicio
+  }, fd(c.inicio), " a ", fd(c.fim), " (gozar até ", fd(c.conc), ")")))), React.createElement("div", {
+    className: "grid grid-cols-3 gap-3 mt-2"
+  }, React.createElement(Field, {
+    label: "Faltas injustificadas"
+  }, React.createElement(Input, {
+    type: "number",
+    min: "0",
+    value: v.faltas,
+    onChange: e => setV({
+      ...v,
+      faltas: e.target.value
+    })
+  })), React.createElement(Field, {
+    label: "Dias já gozados"
+  }, React.createElement(Input, {
+    type: "number",
+    min: "0",
+    value: v.gozados,
+    onChange: e => setV({
+      ...v,
+      gozados: e.target.value
+    })
+  })), React.createElement(Field, {
+    label: "Dias de abono vendidos"
+  }, React.createElement(Input, {
+    type: "number",
+    min: "0",
+    value: v.abono,
+    onChange: e => setV({
+      ...v,
+      abono: e.target.value
+    })
+  }))), React.createElement("p", {
+    className: "text-xs text-mute mt-1"
+  }, "O saldo a gozar é o direito do período (pelas faltas) menos os dias gozados e o abono. Sem saldo, o período não é criado."))));
 }
 function FeriasAlertas({
   perfil,
@@ -11540,7 +11782,7 @@ function DashboardDP({
     onClose: () => setPessoa(null)
   }));
 }
-const APP_VERSAO = '2026-11-20 (migrações até a 029)';
+const APP_VERSAO = '2026-12-10 (migrações até a 032)';
 const MENU = {
   get admin_rh() { return MENU.admin; },
   seg_trabalho: [['painel', 'Painel'], ['colaboradores', 'Colaboradores']],
