@@ -2683,6 +2683,15 @@ function AdmissaoModal({
     onChange: setEs
   }))));
 }
+// prazo concessivo: início + 23 meses − 1 dia (igual a public.fn_concessivo_fim, migração 033)
+const concessivoDe = ini => {
+  const d = new Date(ini + 'T00:00:00Z');
+  const y = d.getUTCFullYear(),
+    m = d.getUTCMonth() + 23,
+    dia = d.getUTCDate();
+  const ult = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(dia, ult) - 1)).toISOString().slice(0, 10);
+};
 function ImplantarModal({
   p,
   onClose,
@@ -2700,14 +2709,14 @@ function ImplantarModal({
     conc: String(p.concessivo_fim).slice(0, 10)
   });
   const mudouDatas = dt.inicio !== String(p.inicio).slice(0, 10) || dt.fim !== String(p.fim).slice(0, 10) || dt.conc !== String(p.concessivo_fim).slice(0, 10);
-  // ao mudar o início, sugere fim (+12 meses − 1 dia) e concessivo (+24 meses − 1 dia); continuam editáveis
+  // ao mudar o início, sugere fim (+12 meses − 1 dia) e concessivo (+23 meses − 1 dia, 1 mês antes dos 24); continuam editáveis
   const sugere = ini => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(ini)) return {};
     const d = new Date(ini + 'T00:00:00Z');
     const f = n => new Date(Date.UTC(d.getUTCFullYear() + n, d.getUTCMonth(), d.getUTCDate() - 1)).toISOString().slice(0, 10);
     return {
       fim: f(1),
-      conc: f(2)
+      conc: concessivoDe(ini)
     };
   };
   const salvar = async () => {
@@ -3631,7 +3640,7 @@ function NovoPeriodoModal({
       const inicio = d.toISOString().slice(0, 10);
       if (inicio > hoje) break;
       const fim = new Date(Date.UTC(d.getUTCFullYear() + 1, d.getUTCMonth(), d.getUTCDate() - 1)).toISOString().slice(0, 10);
-      const conc = new Date(Date.UTC(d.getUTCFullYear() + 2, d.getUTCMonth(), d.getUTCDate() - 1)).toISOString().slice(0, 10);
+      const conc = concessivoDe(inicio);
       if (fim < controle && conc >= hoje && !existentes.includes(inicio)) out.push({
         inicio,
         fim,
@@ -5182,6 +5191,1173 @@ const ORD_BANCO = {
   pesquisa: r => r.resultado_pesquisa,
   status_final: r => r.status_final
 };
+// ===== Banco de candidatos · modo planilha (seleção, copiar, colar, editar na célula) =====
+const GR_COLS = [{
+  k: 'vaga',
+  n: 'Vaga',
+  t: 'txt',
+  w: 170,
+  req: 1,
+  up: 1
+}, {
+  k: 'nome',
+  n: 'Nome',
+  t: 'txt',
+  w: 220,
+  req: 1
+}, {
+  k: 'data_nascimento',
+  n: 'Nascimento',
+  t: 'date',
+  w: 105,
+  d: 'nasc'
+}, {
+  k: 'contato',
+  n: 'Contato',
+  t: 'tel',
+  w: 170
+}, {
+  k: 'data_entrevista_rh',
+  n: 'Entrevista RH',
+  t: 'date',
+  w: 112
+}, {
+  k: 'status_rh',
+  n: 'Status RH',
+  t: 'canon',
+  w: 120
+}, {
+  k: 'data_entrevista_gestor',
+  n: 'Entrevista gestor',
+  t: 'date',
+  w: 125
+}, {
+  k: 'status_gestor',
+  n: 'Status gestor',
+  t: 'canon',
+  w: 120
+}, {
+  k: 'data_pesquisa',
+  n: 'Pesquisa',
+  t: 'date',
+  w: 105
+}, {
+  k: 'resultado_pesquisa',
+  n: 'Resultado',
+  t: 'canon',
+  w: 135
+}, {
+  k: 'status_pesquisa',
+  n: 'Status pesquisa',
+  t: 'canon',
+  w: 130
+}, {
+  k: 'teste',
+  n: 'Teste',
+  t: 'canon',
+  w: 130
+}, {
+  k: 'data_teste',
+  n: 'Data teste',
+  t: 'date',
+  w: 105
+}, {
+  k: 'status_teste',
+  n: 'Status teste',
+  t: 'canon',
+  w: 120
+}, {
+  k: 'data_exame',
+  n: 'Exame',
+  t: 'date',
+  w: 105
+}, {
+  k: 'status_exame',
+  n: 'Status exame',
+  t: 'canon',
+  w: 120
+}, {
+  k: 'indicacao',
+  n: 'Indicação',
+  t: 'canon',
+  w: 130
+}, {
+  k: 'status_final',
+  n: 'Status final',
+  t: 'canon',
+  w: 125
+}, {
+  k: 'data_integracao_retorno',
+  n: 'Integração/retorno',
+  t: 'date',
+  w: 130
+}, {
+  k: 'observacao_final',
+  n: 'Observação final',
+  t: 'txt',
+  w: 280
+}, {
+  k: 'entrevistador',
+  n: 'Quem entrevistou',
+  t: 'txt',
+  w: 150,
+  up: 1
+}, {
+  k: 'origem',
+  n: 'Origem',
+  t: 'txt',
+  w: 130,
+  ro: 1
+}];
+// converte o texto digitado/colado para o valor do banco; segue as mesmas regras da importação
+function grNorm(col, txt) {
+  const s = txt === null || txt === undefined ? '' : String(txt);
+  if (col.t === 'date') {
+    const t = s.trim();
+    if (!t || /^[-–—.?\/]+$/.test(t)) return {
+      ok: true,
+      v: null
+    };
+    const hoje = new Date().getFullYear();
+    let y, mo, d, m;
+    if (m = t.match(/^(\d{4})-(\d{2})-(\d{2})/)) {
+      y = +m[1];
+      mo = +m[2];
+      d = +m[3];
+    } else if (m = t.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2}|\d{4})$/)) {
+      d = +m[1];
+      mo = +m[2];
+      y = +m[3];
+      if (m[3].length === 2) y = col.d === 'nasc' && 2000 + y > hoje - 14 ? 1900 + y : 2000 + y;
+    } else if (m = t.match(/^(\d{2})(\d{2})(\d{4})$/)) {
+      d = +m[1];
+      mo = +m[2];
+      y = +m[3];
+    } else return {
+      ok: false,
+      msg: 'data inválida (use dd/mm/aaaa)'
+    };
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return {
+      ok: false,
+      msg: 'data inexistente'
+    };
+    const fora = col.d === 'nasc' ? y < 1940 || y > hoje - 14 : y < 2023 || y > Math.max(2027, hoje + 1);
+    if (fora) return {
+      ok: false,
+      msg: col.d === 'nasc' ? 'nascimento fora de 1940 a ' + (hoje - 14) : 'ano fora de 2023 a ' + Math.max(2027, hoje + 1)
+    };
+    return {
+      ok: true,
+      v: `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    };
+  }
+  let v = col.t === 'canon' ? canon(s) : limpa(s);
+  if (v && col.up) v = v.toUpperCase();
+  if (v && col.t === 'tel') v = maskContatos(v);
+  if (!v && col.req) return {
+    ok: false,
+    msg: 'campo obrigatório'
+  };
+  return {
+    ok: true,
+    v: v || null
+  };
+}
+// texto da área de transferência (Excel/Sheets) -> matriz; aceita células entre aspas com TAB/quebra de linha
+function grParseTSV(text) {
+  const t = String(text).replace(/\r\n?/g, '\n');
+  const rows = [];
+  let row = [],
+    cur = '',
+    q = false,
+    ini = true;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (q) {
+      if (c === '"') {
+        if (t[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else q = false;
+      } else cur += c;
+    } else if (c === '"' && ini) {
+      q = true;
+      ini = false;
+    } else if (c === '\t') {
+      row.push(cur);
+      cur = '';
+      ini = true;
+    } else if (c === '\n') {
+      row.push(cur);
+      rows.push(row);
+      row = [];
+      cur = '';
+      ini = true;
+    } else {
+      cur += c;
+      ini = false;
+    }
+  }
+  if (cur !== '' || row.length) {
+    row.push(cur);
+    rows.push(row);
+  }
+  return rows;
+}
+const grTSV = m => m.map(r => r.map(v => /[\t\n\r"]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v).join('\t')).join('\n');
+const GR_RH = 32,
+  GR_RNW = 66,
+  GR_HH = 34;
+// valor exibido de uma célula já salva (base dos filtros)
+const grValSalvo = (r, c) => {
+  const v = r[c.k];
+  return v === null || v === undefined || v === '' ? '' : c.t === 'date' ? fd(v) : c.t === 'tel' ? maskContatos(v) : String(v);
+};
+// menu de filtro da coluna (estilo Excel): busca, marcar/desmarcar valores, ordenar, limpar
+function FiltroColuna({
+  col,
+  rowsBase,
+  atual,
+  pos,
+  ord,
+  onApply,
+  onClose
+}) {
+  const itens = useMemo(() => {
+    const m = new Map();
+    rowsBase.forEach(r => {
+      const t = grValSalvo(r, col);
+      const e = m.get(t);
+      if (e) e.n++;else m.set(t, {
+        t,
+        n: 1,
+        raw: r[col.k] || ''
+      });
+    });
+    return [...m.values()].sort((a, b) => !a.t ? 1 : !b.t ? -1 : col.t === 'date' ? String(a.raw).localeCompare(String(b.raw)) : a.t.localeCompare(b.t, 'pt-BR', {
+      sensitivity: 'base',
+      numeric: true
+    }));
+  }, [rowsBase, col.k]);
+  const [busca, setBusca] = useState('');
+  const [sel, setSel] = useState(() => atual ? new Set(atual) : new Set(itens.map(i => i.t)));
+  const vis = useMemo(() => {
+    const b = hdr(busca);
+    return itens.filter(i => !b || hdr(i.t || '(Vazias)').includes(b));
+  }, [itens, busca]);
+  const todosVis = vis.length > 0 && vis.every(i => sel.has(i.t));
+  const alterna = t => setSel(x => {
+    const y = new Set(x);
+    y.has(t) ? y.delete(t) : y.add(t);
+    return y;
+  });
+  const marcaTodos = () => setSel(x => {
+    const y = new Set(x);
+    vis.forEach(i => todosVis ? y.delete(i.t) : y.add(i.t));
+    return y;
+  });
+  const ordenar = dir => {
+    const o = ord.o;
+    if (!(o && o.k === col.k)) {
+      ord.alterna(col.k);
+      if (dir === -1) ord.alterna(col.k);
+    } else if (o.dir !== dir) ord.alterna(col.k);
+    onClose();
+  };
+  const aplicar = () => {
+    if (!sel.size) return;
+    onApply(itens.every(i => sel.has(i.t)) ? null : new Set(sel));
+  };
+  const x = Math.max(8, Math.min(pos.x, window.innerWidth - 280)),
+    y = Math.min(pos.y, Math.max(8, window.innerHeight - 440));
+  const bt = 'block w-full text-left px-2 py-1.5 text-sm hover:bg-canvas rounded';
+  return React.createElement(React.Fragment, null, React.createElement("div", {
+    style: {
+      position: 'fixed',
+      inset: 0,
+      zIndex: 40
+    },
+    onMouseDown: onClose
+  }), React.createElement("div", {
+    role: "dialog",
+    "aria-label": 'Filtrar ' + col.n,
+    className: "panel shadow-lg",
+    style: {
+      position: 'fixed',
+      left: x,
+      top: y,
+      width: 270,
+      zIndex: 50,
+      padding: 8
+    },
+    onKeyDown: e => {
+      if (e.key === 'Escape') onClose();
+      if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type === 'text') {
+        e.preventDefault();
+        aplicar();
+      }
+    }
+  }, React.createElement("button", {
+    type: "button",
+    className: bt,
+    onClick: () => ordenar(1)
+  }, "Ordenar de A a Z (menor → maior)"), React.createElement("button", {
+    type: "button",
+    className: bt,
+    onClick: () => ordenar(-1)
+  }, "Ordenar de Z a A (maior → menor)"), React.createElement("button", {
+    type: "button",
+    className: bt + ' disabled:opacity-40',
+    disabled: !atual,
+    onClick: () => onApply(null)
+  }, 'Limpar filtro de “' + col.n + '”'), React.createElement("hr", {
+    className: "my-1 border-line"
+  }), React.createElement("input", {
+    type: "text",
+    autoFocus: true,
+    className: "inp mb-1",
+    placeholder: "Pesquisar",
+    value: busca,
+    onChange: e => setBusca(e.target.value),
+    "aria-label": "Pesquisar valores"
+  }), React.createElement("div", {
+    style: {
+      maxHeight: 230,
+      overflowY: 'auto'
+    },
+    className: "border border-line rounded p-1"
+  }, React.createElement("label", {
+    className: "flex items-center gap-2 px-1 py-1 text-sm font-medium"
+  }, React.createElement("input", {
+    type: "checkbox",
+    checked: todosVis,
+    onChange: marcaTodos
+  }), busca ? '(Selecionar resultados da pesquisa)' : '(Selecionar tudo)'), vis.slice(0, 300).map(i => React.createElement("label", {
+    key: i.t || '__vazio',
+    className: "flex items-center gap-2 px-1 py-0.5 text-sm hover:bg-canvas"
+  }, React.createElement("input", {
+    type: "checkbox",
+    checked: sel.has(i.t),
+    onChange: () => alterna(i.t)
+  }), React.createElement("span", {
+    className: "flex-1 truncate " + (i.t ? '' : 'text-mute italic')
+  }, i.t || '(Vazias)'), React.createElement("span", {
+    className: "text-xs text-mute tabular-nums"
+  }, i.n))), vis.length > 300 && React.createElement("p", {
+    className: "text-xs text-mute px-1 py-1"
+  }, "Mostrando 300 de ", vis.length, ". Refine a pesquisa."), !vis.length && React.createElement("p", {
+    className: "text-xs text-mute px-1 py-1"
+  }, "Nenhum valor encontrado.")), React.createElement("div", {
+    className: "flex justify-end gap-2 mt-2"
+  }, React.createElement(Btn, {
+    onClick: onClose
+  }, "Cancelar"), React.createElement(Btn, {
+    kind: "pri",
+    onClick: aplicar,
+    disabled: !sel.size
+  }, "OK"))));
+}
+function GradeCandidatos({
+  rows: rowsTodas,
+  sugestoes,
+  ord,
+  onAbrir,
+  onSaved,
+  onSujo
+}) {
+  const toast = useToast();
+  const cols = GR_COLS,
+    nc = cols.length;
+  const [fil, setFil] = useState({});
+  const [menu, setMenu] = useState(null);
+  const nFil = Object.keys(fil).length;
+  const passa = (r, ignora) => Object.keys(fil).every(k => k === ignora || fil[k].has(grValSalvo(r, cols.find(c => c.k === k))));
+  const rows = useMemo(() => nFil ? rowsTodas.filter(r => passa(r)) : rowsTodas, [rowsTodas, fil]);
+  const n = rows.length;
+  const offs = useMemo(() => {
+    let x = GR_RNW;
+    return cols.map(c => {
+      const l = x;
+      x += c.w;
+      return l;
+    });
+  }, []);
+  const largTotal = GR_RNW + cols.reduce((s, c) => s + c.w, 0);
+  const [pend, setPend] = useState({});
+  const hist = useRef([]);
+  const [sel, setSel] = useState({
+    a: {
+      r: 0,
+      c: 0
+    },
+    f: {
+      r: 0,
+      c: 0
+    }
+  });
+  const [ed, setEd] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [sc, setSc] = useState({
+    t: 0,
+    h: 520
+  });
+  const [nota, setNota] = useState('');
+  const box = useRef(null),
+    arrastando = useRef(false),
+    fechada = useRef(false);
+  const npend = Object.keys(pend).length;
+  const ncel = Object.values(pend).reduce((s, p) => s + Object.keys(p).length, 0);
+  useEffect(() => {
+    if (onSujo) onSujo(npend > 0);
+  }, [npend]);
+  useEffect(() => {
+    const aviso = e => {
+      if (npend > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', aviso);
+    return () => window.removeEventListener('beforeunload', aviso);
+  }, [npend]);
+  useEffect(() => {
+    const solta = () => {
+      arrastando.current = false;
+    };
+    const mede = () => box.current && setSc(s => ({
+      ...s,
+      h: box.current.clientHeight
+    }));
+    window.addEventListener('mouseup', solta);
+    window.addEventListener('resize', mede);
+    mede();
+    return () => {
+      window.removeEventListener('mouseup', solta);
+      window.removeEventListener('resize', mede);
+    };
+  }, []);
+  const lim = (v, max) => Math.max(0, Math.min(max, v));
+  useEffect(() => {
+    const cl = p => ({
+      r: lim(p.r, n - 1),
+      c: lim(p.c, nc - 1)
+    });
+    setSel(s => ({
+      a: cl(s.a),
+      f: cl(s.f)
+    }));
+  }, [n]);
+  const tNota = useRef(null);
+  const avisa = m => {
+    setNota(m);
+    clearTimeout(tNota.current);
+    tNota.current = setTimeout(() => setNota(''), 5000);
+  };
+  const bruto = (r, k) => {
+    const p = pend[r.id];
+    return p && k in p ? p[k] : r[k];
+  };
+  const vis = (col, v) => v === null || v === undefined || v === '' ? '' : col.t === 'date' ? fd(v) : col.t === 'tel' ? maskContatos(v) : String(v);
+  const txtCel = (ri, ci) => vis(cols[ci], bruto(rows[ri], cols[ci].k));
+  const rg = {
+    r0: Math.min(sel.a.r, sel.f.r),
+    r1: Math.max(sel.a.r, sel.f.r),
+    c0: Math.min(sel.a.c, sel.f.c),
+    c1: Math.max(sel.a.c, sel.f.c)
+  };
+  // registra as alterações como pendentes (só vão ao banco em "Salvar")
+  const aplicar = chs => {
+    if (!chs.length) return;
+    const novo = {
+      ...pend
+    };
+    chs.forEach(({
+      row,
+      col,
+      v
+    }) => {
+      const orig = row[col.k] === undefined ? null : row[col.k];
+      const igual = (orig === '' ? null : orig) === (v === '' ? null : v) || col.t === 'tel' && maskContatos(orig || '') === (v || '');
+      const p = {
+        ...(novo[row.id] || {})
+      };
+      if (igual) delete p[col.k];else p[col.k] = v;
+      if (Object.keys(p).length) novo[row.id] = p;else delete novo[row.id];
+    });
+    hist.current.push(pend);
+    if (hist.current.length > 100) hist.current.shift();
+    setPend(novo);
+  };
+  const desfazer = () => {
+    if (!hist.current.length) return avisa('Nada para desfazer.');
+    setPend(hist.current.pop());
+  };
+  const copiar = () => {
+    const m = [];
+    for (let i = rg.r0; i <= rg.r1; i++) {
+      const l = [];
+      for (let j = rg.c0; j <= rg.c1; j++) l.push(txtCel(i, j));
+      m.push(l);
+    }
+    const t = grTSV(m);
+    const alt = () => {
+      const ta = document.createElement('textarea');
+      ta.value = t;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch (e) {}
+      document.body.removeChild(ta);
+      box.current && box.current.focus();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(t).catch(alt);else alt();
+    avisa(`Copiado: ${m.length} linha(s) × ${m[0].length} coluna(s).`);
+  };
+  const limpar = () => {
+    const chs = [];
+    let obrig = 0;
+    for (let i = rg.r0; i <= rg.r1; i++) for (let j = rg.c0; j <= rg.c1; j++) {
+      const col = cols[j];
+      if (col.ro) continue;
+      if (col.req) {
+        obrig++;
+        continue;
+      }
+      chs.push({
+        row: rows[i],
+        col,
+        v: null
+      });
+    }
+    aplicar(chs);
+    if (obrig) avisa(`${obrig} célula(s) de Vaga/Nome não foram limpas (obrigatórias).`);
+  };
+  const preencherAbaixo = () => {
+    const unica = rg.r0 === rg.r1;
+    if (unica && rg.r0 === 0) return;
+    const src = unica ? rg.r0 - 1 : rg.r0,
+      ate = rg.r1;
+    const chs = [];
+    for (let j = rg.c0; j <= rg.c1; j++) {
+      const col = cols[j];
+      if (col.ro) continue;
+      for (let i = unica ? rg.r0 : rg.r0 + 1; i <= ate; i++) chs.push({
+        row: rows[i],
+        col,
+        v: bruto(rows[src], col.k) === undefined ? null : bruto(rows[src], col.k)
+      });
+    }
+    aplicar(chs);
+    avisa('Preenchido para baixo.');
+  };
+  const colar = txt => {
+    const bl = grParseTSV(txt);
+    if (!bl.length) return;
+    const larg = Math.max(...bl.map(x => x.length));
+    const unico = bl.length === 1 && larg === 1;
+    const r1 = unico ? rg.r1 : rg.r0 + bl.length - 1,
+      c1 = unico ? rg.c1 : rg.c0 + larg - 1;
+    const chs = [],
+      erros = [];
+    let cortadas = 0;
+    for (let i = rg.r0; i <= r1; i++) for (let j = rg.c0; j <= c1; j++) {
+      if (i >= n || j >= nc) {
+        cortadas++;
+        continue;
+      }
+      const col = cols[j];
+      if (col.ro) continue;
+      const s = unico ? bl[0][0] : (bl[i - rg.r0] || [])[j - rg.c0];
+      if (s === undefined) continue;
+      const res = grNorm(col, s);
+      if (!res.ok) {
+        erros.push(`${rows[i].nome} · ${col.n}: “${s}” (${res.msg})`);
+        continue;
+      }
+      chs.push({
+        row: rows[i],
+        col,
+        v: res.v
+      });
+    }
+    aplicar(chs);
+    setSel({
+      a: {
+        r: rg.r0,
+        c: rg.c0
+      },
+      f: {
+        r: Math.min(n - 1, r1),
+        c: Math.min(nc - 1, c1)
+      }
+    });
+    avisa(`Colado: ${chs.length} célula(s).` + (cortadas ? ` ${cortadas} fora da tabela foram ignoradas (a planilha não cria linhas novas).` : ''));
+    if (erros.length) toast(`${erros.length} célula(s) não coladas: ` + erros.slice(0, 4).join('; ') + (erros.length > 4 ? '…' : ''), 'erro');
+  };
+  const vaiPara = (r, c, ext) => {
+    const p = {
+      r: lim(r, n - 1),
+      c: lim(c, nc - 1)
+    };
+    setSel(s => ext ? {
+      a: s.a,
+      f: p
+    } : {
+      a: p,
+      f: p
+    });
+  };
+  const editarEm = (r, c, ch) => {
+    if (cols[c].ro || r >= n) return;
+    const orig = txtCel(r, c);
+    fechada.current = false;
+    setSel({
+      a: {
+        r,
+        c
+      },
+      f: {
+        r,
+        c
+      }
+    });
+    setEd({
+      r,
+      c,
+      txt: ch !== undefined ? ch : orig,
+      orig
+    });
+  };
+  const fimEdicao = acao => {
+    if (!ed || fechada.current) return;
+    fechada.current = true;
+    const {
+      r,
+      c,
+      txt,
+      orig
+    } = ed;
+    setEd(null);
+    if (acao !== 'esc' && txt !== orig) {
+      const res = grNorm(cols[c], txt);
+      if (!res.ok) toast(`${cols[c].n}: ${res.msg}`, 'erro');else aplicar([{
+        row: rows[r],
+        col: cols[c],
+        v: res.v
+      }]);
+    }
+    if (acao === 'down') vaiPara(r + 1, c);else if (acao === 'right') vaiPara(r, c + 1);else if (acao === 'left') vaiPara(r, c - 1);
+    box.current && box.current.focus();
+  };
+  // mantém a célula ativa visível ao navegar pelo teclado
+  useEffect(() => {
+    const b = box.current;
+    if (!b || !n) return;
+    const top = sel.f.r * GR_RH,
+      bot = top + GR_RH;
+    if (top < b.scrollTop) b.scrollTop = top;else if (bot > b.scrollTop + b.clientHeight - GR_HH) b.scrollTop = bot - b.clientHeight + GR_HH;
+    const esq = offs[sel.f.c],
+      dir = esq + cols[sel.f.c].w;
+    if (esq - GR_RNW < b.scrollLeft) b.scrollLeft = Math.max(0, esq - GR_RNW);else if (dir > b.scrollLeft + b.clientWidth) b.scrollLeft = dir - b.clientWidth;
+  }, [sel.f.r, sel.f.c]);
+  const onKey = e => {
+    if (ed || !n) return;
+    const mod = e.ctrlKey || e.metaKey,
+      k = e.key;
+    if (mod) {
+      const l = k.toLowerCase();
+      if (l === 'c') {
+        e.preventDefault();
+        copiar();
+      } else if (l === 'x') {
+        e.preventDefault();
+        copiar();
+        limpar();
+      } else if (l === 'a') {
+        e.preventDefault();
+        setSel({
+          a: {
+            r: 0,
+            c: 0
+          },
+          f: {
+            r: n - 1,
+            c: nc - 1
+          }
+        });
+      } else if (l === 'z') {
+        e.preventDefault();
+        desfazer();
+      } else if (l === 'd') {
+        e.preventDefault();
+        preencherAbaixo();
+      } else if (k === 'Home') {
+        e.preventDefault();
+        vaiPara(0, 0, e.shiftKey);
+      } else if (k === 'End') {
+        e.preventDefault();
+        vaiPara(n - 1, nc - 1, e.shiftKey);
+      }
+      return;
+    }
+    const pg = Math.max(1, Math.floor((sc.h - GR_HH) / GR_RH) - 1);
+    const f = sel.f;
+    if (k === 'ArrowDown') {
+      e.preventDefault();
+      vaiPara(f.r + 1, f.c, e.shiftKey);
+    } else if (k === 'ArrowUp') {
+      e.preventDefault();
+      vaiPara(f.r - 1, f.c, e.shiftKey);
+    } else if (k === 'ArrowRight') {
+      e.preventDefault();
+      vaiPara(f.r, f.c + 1, e.shiftKey);
+    } else if (k === 'ArrowLeft') {
+      e.preventDefault();
+      vaiPara(f.r, f.c - 1, e.shiftKey);
+    } else if (k === 'Tab') {
+      if (!e.shiftKey && f.r === n - 1 && f.c === nc - 1 || e.shiftKey && f.r === 0 && f.c === 0) return;
+      e.preventDefault();
+      vaiPara(f.r, f.c + (e.shiftKey ? -1 : 1));
+    } else if (k === 'PageDown') {
+      e.preventDefault();
+      vaiPara(f.r + pg, f.c, e.shiftKey);
+    } else if (k === 'PageUp') {
+      e.preventDefault();
+      vaiPara(f.r - pg, f.c, e.shiftKey);
+    } else if (k === 'Home') {
+      e.preventDefault();
+      vaiPara(f.r, 0, e.shiftKey);
+    } else if (k === 'End') {
+      e.preventDefault();
+      vaiPara(f.r, nc - 1, e.shiftKey);
+    } else if (k === 'Enter' || k === 'F2') {
+      e.preventDefault();
+      editarEm(f.r, f.c);
+    } else if (k === 'Delete' || k === 'Backspace') {
+      e.preventDefault();
+      limpar();
+    } else if (k === 'Escape') {
+      setSel({
+        a: f,
+        f
+      });
+    } else if (k.length === 1 && !e.altKey) {
+      e.preventDefault();
+      editarEm(f.r, f.c, k);
+    }
+  };
+  const onPaste = e => {
+    if (ed || !n) return;
+    e.preventDefault();
+    colar((e.clipboardData || window.clipboardData).getData('text'));
+  };
+  const salvar = async () => {
+    const ids = Object.keys(pend);
+    if (!ids.length) return;
+    setBusy(true);
+    const ok = [],
+      err = [];
+    const um = async id => {
+      try {
+        const d = await run(sb.from('banco_candidatos').update(pend[id]).eq('id', Number(id)).select('id'));
+        if (!d || d.length !== 1) throw new Error('registro não encontrado ou sem permissão para alterar');
+        ok.push(id);
+      } catch (e) {
+        const r = rows.find(x => String(x.id) === id);
+        err.push(`${r ? r.nome : id}: ${traduzErro(e)}`);
+      }
+    };
+    for (let i = 0; i < ids.length; i += 8) await Promise.all(ids.slice(i, i + 8).map(um));
+    setPend(p => {
+      const x = {
+        ...p
+      };
+      ok.forEach(id => delete x[id]);
+      return x;
+    });
+    hist.current = [];
+    setBusy(false);
+    if (ok.length) {
+      toast(`${ok.length} registro(s) salvo(s).`);
+      onSaved();
+    }
+    if (err.length) toast(`${err.length} registro(s) NÃO salvos (continuam em amarelo): ` + err.slice(0, 3).join(' | '), 'erro');
+  };
+  const descartar = () => {
+    if (!window.confirm(`Descartar ${ncel} alteração(ões) não salvas em ${npend} registro(s)?`)) return;
+    hist.current = [];
+    setPend({});
+  };
+  const ordCol = k => ord.o && ord.o.k === k ? ord.o.dir === 1 ? ' ▲' : ' ▼' : '';
+  const ini = lim(Math.floor(sc.t / GR_RH) - 10, n),
+    fim = Math.min(n, Math.ceil((sc.t + sc.h) / GR_RH) + 10);
+  const dentro = (i, j) => i >= rg.r0 && i <= rg.r1 && j >= rg.c0 && j <= rg.c1;
+  const bord = '1px solid #E6DFD9';
+  const linhas = [];
+  for (let i = ini; i < fim; i++) {
+    const r = rows[i],
+      p = pend[r.id];
+    const selLinha = i >= rg.r0 && i <= rg.r1;
+    const tds = [React.createElement("td", {
+      key: "rn",
+      style: {
+        position: 'sticky',
+        left: 0,
+        zIndex: 1,
+        background: selLinha ? '#EADFD5' : '#F4F1EE',
+        borderRight: bord,
+        borderBottom: bord,
+        height: GR_RH,
+        padding: '0 4px',
+        fontSize: 11,
+        color: '#766759',
+        cursor: 'pointer',
+        userSelect: 'none',
+        whiteSpace: 'nowrap'
+      },
+      onMouseDown: e => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        box.current.focus();
+        setSel(s => e.shiftKey ? {
+          a: s.a,
+          f: {
+            r: i,
+            c: nc - 1
+          }
+        } : {
+          a: {
+            r: i,
+            c: 0
+          },
+          f: {
+            r: i,
+            c: nc - 1
+          }
+        });
+      }
+    }, React.createElement("span", {
+      className: "inline-block w-6 text-right tabular-nums"
+    }, i + 1), (r.revisar || []).length > 0 && React.createElement("span", {
+      title: 'A revisar: ' + r.revisar.map(rotuloRev).join('; '),
+      style: {
+        color: '#C82A17',
+        marginLeft: 2
+      }
+    }, "\u26A0"), React.createElement("button", {
+      type: "button",
+      title: "Abrir ficha e histórico do candidato",
+      "aria-label": 'Abrir ficha de ' + r.nome,
+      onMouseDown: e => e.stopPropagation(),
+      onClick: () => onAbrir(r),
+      style: {
+        marginLeft: 4,
+        color: '#42270C',
+        fontSize: 13
+      }
+    }, "\u2197"))];
+    for (let j = 0; j < nc; j++) {
+      const col = cols[j];
+      const foco = sel.f.r === i && sel.f.c === j;
+      const editando = ed && ed.r === i && ed.c === j;
+      const alterada = p && col.k in p;
+      const txt = vis(col, bruto(r, col.k));
+      const st = {
+        height: GR_RH,
+        padding: '0 8px',
+        fontSize: 13,
+        lineHeight: GR_RH - 1 + 'px',
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        borderRight: bord,
+        borderBottom: bord,
+        userSelect: 'none',
+        cursor: col.ro ? 'default' : 'cell',
+        background: dentro(i, j) ? 'rgba(223,58,38,0.10)' : alterada ? '#FFF3C4' : col.ro ? '#FAF8F6' : '#fff',
+        color: col.ro ? '#766759' : undefined,
+        boxShadow: foco ? 'inset 0 0 0 2px #42270C' : alterada ? 'inset 3px 0 0 #D98E04' : undefined,
+        position: editando ? 'relative' : undefined
+      };
+      tds.push(React.createElement("td", {
+        key: j,
+        style: st,
+        title: alterada ? 'Alterado — ainda não salvo' : col.k === 'observacao_final' && txt ? txt : undefined,
+        onMouseDown: e => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          box.current.focus();
+          const pt = {
+            r: i,
+            c: j
+          };
+          if (e.shiftKey) setSel(s => ({
+            a: s.a,
+            f: pt
+          }));else setSel({
+            a: pt,
+            f: pt
+          });
+          arrastando.current = true;
+        },
+        onMouseEnter: () => {
+          if (arrastando.current) setSel(s => s.f.r === i && s.f.c === j ? s : {
+            a: s.a,
+            f: {
+              r: i,
+              c: j
+            }
+          });
+        },
+        onDoubleClick: () => editarEm(i, j)
+      }, editando ? React.createElement("input", {
+        ref: el => {
+          if (el && !el.dataset.f) {
+            el.dataset.f = '1';
+            el.focus();
+            const L = el.value.length;
+            el.setSelectionRange(L, L);
+          }
+        },
+        value: ed.txt,
+        list: sugestoes[col.k] ? 'gr_dl' : undefined,
+        placeholder: col.t === 'date' ? 'dd/mm/aaaa' : undefined,
+        onChange: e => setEd(x => ({
+          ...x,
+          txt: e.target.value
+        })),
+        onMouseDown: e => e.stopPropagation(),
+        onBlur: () => fimEdicao('ok'),
+        onKeyDown: e => {
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            fimEdicao('down');
+          } else if (e.key === 'Tab') {
+            e.preventDefault();
+            fimEdicao(e.shiftKey ? 'left' : 'right');
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            fimEdicao('esc');
+          }
+        },
+        style: {
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          padding: '0 8px',
+          fontSize: 13,
+          border: '2px solid #42270C',
+          outline: 'none',
+          background: '#fff',
+          zIndex: 5
+        }
+      }) : txt));
+    }
+    linhas.push(React.createElement("tr", {
+      key: r.id
+    }, tds));
+  }
+  const th = (c, j) => React.createElement("th", {
+    key: c.k,
+    style: {
+      position: 'sticky',
+      top: 0,
+      zIndex: 2,
+      height: GR_HH,
+      background: '#EFEAE5',
+      borderRight: bord,
+      borderBottom: '1px solid #cfc5bb',
+      padding: '0 8px',
+      textAlign: 'left',
+      fontSize: 12,
+      whiteSpace: 'nowrap',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis'
+    },
+    "aria-sort": ord.o && ord.o.k === c.k ? ord.o.dir === 1 ? 'ascending' : 'descending' : 'none'
+  }, React.createElement("div", {
+    style: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: 4
+    }
+  }, React.createElement("button", {
+    type: "button",
+    className: "font-semibold text-mute hover:text-ink truncate text-left",
+    style: {
+      flex: 1,
+      minWidth: 0
+    },
+    title: "Clique para ordenar A-Z / Z-A",
+    onClick: () => ord.alterna(c.k)
+  }, c.n, ordCol(c.k)), React.createElement("button", {
+    type: "button",
+    "aria-label": 'Filtrar ' + c.n,
+    "aria-haspopup": "dialog",
+    title: fil[c.k] ? 'Filtro ativo — clique para alterar' : 'Filtrar esta coluna',
+    onClick: e => {
+      const b = e.currentTarget.getBoundingClientRect();
+      setMenu({
+        k: c.k,
+        x: b.left,
+        y: b.bottom + 2
+      });
+    },
+    style: {
+      flex: 'none',
+      width: 20,
+      height: 20,
+      borderRadius: 3,
+      color: fil[c.k] ? '#fff' : '#766759',
+      background: fil[c.k] ? '#DF3A26' : 'transparent',
+      fontSize: 11,
+      lineHeight: '20px'
+    }
+  }, fil[c.k] ? React.createElement("svg", {
+    width: "11",
+    height: "11",
+    viewBox: "0 0 12 12",
+    style: {
+      margin: 'auto'
+    },
+    "aria-hidden": "true"
+  }, React.createElement("path", {
+    d: "M1 1h10L7 6.2V11L5 9.6V6.2z",
+    fill: "currentColor"
+  })) : '\u25BE')));
+  const dl = ed && sugestoes[cols[ed.c].k] ? sugestoes[cols[ed.c].k] : null;
+  const colMenu = menu ? cols.find(c => c.k === menu.k) : null;
+  const aplicaFiltro = (k, set) => {
+    setFil(f => {
+      const x = {
+        ...f
+      };
+      if (set) x[k] = set;else delete x[k];
+      return x;
+    });
+    setMenu(null);
+    setSc(s => ({
+      ...s,
+      t: 0
+    }));
+    if (box.current) box.current.scrollTop = 0;
+  };
+  return React.createElement("div", null, colMenu && React.createElement(FiltroColuna, {
+    key: colMenu.k,
+    col: colMenu,
+    rowsBase: rowsTodas.filter(r => passa(r, colMenu.k)),
+    atual: fil[colMenu.k],
+    pos: menu,
+    ord: ord,
+    onApply: set => aplicaFiltro(colMenu.k, set),
+    onClose: () => {
+      setMenu(null);
+      box.current && box.current.focus();
+    }
+  }), nFil > 0 && React.createElement("div", {
+    className: "flex flex-wrap items-center gap-2 px-3 py-2 border-b border-line bg-canvas text-sm"
+  }, React.createElement("span", null, "Filtro por coluna em: ", React.createElement("b", null, Object.keys(fil).map(k => cols.find(c => c.k === k).n).join(', ')), " · ", React.createElement("b", null, fn0(n)), " de ", fn0(rowsTodas.length), " registro(s)."), React.createElement("span", {
+    className: "flex-1"
+  }), React.createElement(Btn, {
+    onClick: () => setFil({})
+  }, "Limpar todos os filtros")), npend > 0 && React.createElement("div", {
+    className: "flex flex-wrap items-center gap-2 px-3 py-2 border-b border-amber/50 bg-amber/10 text-sm"
+  }, React.createElement("span", null, React.createElement("b", null, ncel), " alteração(ões) em ", React.createElement("b", null, npend), " registro(s) ", React.createElement("b", null, "ainda não salva(s)"), " (células em amarelo)."), React.createElement("span", {
+    className: "flex-1"
+  }), React.createElement(Btn, {
+    onClick: desfazer,
+    disabled: busy || !hist.current.length
+  }, "Desfazer (Ctrl+Z)"), React.createElement(Btn, {
+    onClick: descartar,
+    disabled: busy
+  }, "Descartar tudo"), React.createElement(Btn, {
+    kind: "pri",
+    onClick: salvar,
+    disabled: busy
+  }, busy ? 'Salvando…' : 'Salvar alterações')), React.createElement("div", {
+    ref: box,
+    tabIndex: 0,
+    role: "grid",
+    "aria-label": "Planilha do banco de candidatos",
+    "aria-rowcount": n,
+    className: "outline-none",
+    style: {
+      height: 'calc(100vh - 330px)',
+      minHeight: 360,
+      overflow: 'auto',
+      position: 'relative'
+    },
+    onScroll: e => {
+      const t = e.currentTarget.scrollTop;
+      if (Math.abs(t - sc.t) >= GR_RH / 2) setSc(s => ({
+        ...s,
+        t
+      }));
+    },
+    onKeyDown: onKey,
+    onPaste: onPaste
+  }, React.createElement("table", {
+    style: {
+      width: largTotal,
+      tableLayout: 'fixed',
+      borderCollapse: 'separate',
+      borderSpacing: 0
+    }
+  }, React.createElement("colgroup", null, React.createElement("col", {
+    style: {
+      width: GR_RNW
+    }
+  }), cols.map(c => React.createElement("col", {
+    key: c.k,
+    style: {
+      width: c.w
+    }
+  }))), React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", {
+    style: {
+      position: 'sticky',
+      top: 0,
+      left: 0,
+      zIndex: 3,
+      height: GR_HH,
+      background: '#EFEAE5',
+      borderRight: bord,
+      borderBottom: '1px solid #cfc5bb',
+      fontSize: 11,
+      color: '#766759'
+    }
+  }, "#"), cols.map(th))), React.createElement("tbody", null, ini > 0 && React.createElement("tr", {
+    style: {
+      height: ini * GR_RH
+    }
+  }, React.createElement("td", {
+    colSpan: nc + 1
+  })), linhas, fim < n && React.createElement("tr", {
+    style: {
+      height: (n - fim) * GR_RH
+    }
+  }, React.createElement("td", {
+    colSpan: nc + 1
+  })))), dl && React.createElement("datalist", {
+    id: "gr_dl"
+  }, dl.map(o => React.createElement("option", {
+    key: o,
+    value: o
+  })))), !n && React.createElement(Vazio, null, "Nenhum registro com estes filtros."), React.createElement("div", {
+    className: "flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs text-mute border-t border-line"
+  }, React.createElement("span", null, fn0(n), " registro(s)", nFil ? ' (filtrado)' : '', n ? ` · seleção: ${rg.r1 - rg.r0 + 1} linha(s) × ${rg.c1 - rg.c0 + 1} coluna(s)` : '', nota && React.createElement("b", {
+    className: "ml-3 text-ink"
+  }, nota)), React.createElement("span", null, "Clique/arraste para selecionar · Shift+clique estende · Ctrl+C copiar · Ctrl+V colar · Del limpar · Ctrl+D preencher abaixo · Ctrl+Z desfazer · Enter/F2/duplo clique edita")));
+}
+
+CAMPOS_CAND.concat([['origem']]).forEach(([k]) => {
+  if (!ORD_BANCO[k]) ORD_BANCO[k] = r => r[k];
+});
 function BancoCandidatos({
   perfil
 }) {
@@ -5196,6 +6372,21 @@ function BancoCandidatos({
   });
   const [page, setPage] = useState(0);
   const [ficha, setFicha] = useState(null);
+  const [modo, setModoRaw] = useState(() => {
+    try {
+      return localStorage.getItem('rh_cand_modo') === 'lista' ? 'lista' : 'grade';
+    } catch (e) {
+      return 'grade';
+    }
+  });
+  const gradeSuja = useRef(false);
+  const setModo = m => {
+    if (m !== modo && modo === 'grade' && gradeSuja.current && !window.confirm('Há alterações não salvas na planilha. Trocar de modo descarta essas alterações. Continuar?')) return;
+    try {
+      localStorage.setItem('rh_cand_modo', m);
+    } catch (e) {}
+    setModoRaw(m);
+  };
   const listas = useAsync(async () => {
     const [vagas, cols, ent] = await Promise.all([run(sb.from('vaga').select('id,cargo,departamento(nome)').eq('status', 'aprovada').order('id', {
       ascending: false
@@ -5451,14 +6642,33 @@ function BancoCandidatos({
     checked: f.revisar,
     onChange: e => set('revisar', e.target.checked)
   }), " Somente registros com pendência “a revisar”"), React.createElement("div", {
-    className: "md:col-span-2 flex justify-end"
-  }, React.createElement(Btn, {
+    className: "md:col-span-2 flex justify-end gap-2"
+  }, React.createElement("div", {
+    className: "inline-flex rounded border border-line overflow-hidden",
+    role: "group",
+    "aria-label": "Modo de exibição"
+  }, [['grade', 'Planilha'], ['lista', 'Lista']].map(([m, n]) => React.createElement("button", {
+    key: m,
+    type: "button",
+    "aria-pressed": modo === m,
+    onClick: () => setModo(m),
+    className: 'px-3 py-1.5 text-sm ' + (modo === m ? 'bg-brand text-white' : 'bg-white hover:bg-canvas')
+  }, n))), React.createElement(Btn, {
     onClick: () => exportar('csv'),
     disabled: !rows.length
   }, "Exportar CSV"))), q.error && React.createElement(Erro, {
     e: q.error,
     onRetry: q.reload
-  }), q.loading && !q.data ? React.createElement(Spinner, null) : React.createElement("div", {
+  }), q.loading && !q.data ? React.createElement(Spinner, null) : modo === 'grade' ? React.createElement(GradeCandidatos, {
+    rows: rows,
+    sugestoes: sugestoes,
+    ord: ord,
+    onAbrir: setFicha,
+    onSaved: () => q.reload(),
+    onSujo: v => {
+      gradeSuja.current = v;
+    }
+  }) : React.createElement("div", {
     className: "overflow-x-auto"
   }, React.createElement("table", {
     className: "tbl"
@@ -5503,7 +6713,7 @@ function BancoCandidatos({
     tone: r.status_final === 'APROVADO' ? 'ok' : r.status_final === 'REPROVADO' ? 'perigo' : 'neutro'
   }, r.status_final || '—')), React.createElement("td", null, r.entrevistador || '—'), React.createElement("td", {
     className: "text-xs text-mute whitespace-nowrap"
-  }, r.origem))))), !rows.length && React.createElement(Vazio, null, dados.length ? 'Nenhum registro com estes filtros.' : 'Banco vazio. Baixe o modelo ou use “Importar planilha” com o seu controle de candidatos.')), React.createElement(Pager, {
+  }, r.origem))))), !rows.length && React.createElement(Vazio, null, dados.length ? 'Nenhum registro com estes filtros.' : 'Banco vazio. Baixe o modelo ou use “Importar planilha” com o seu controle de candidatos.')), modo === 'lista' && React.createElement(Pager, {
     total: rows.length,
     page: page,
     size: 50,
@@ -11782,7 +12992,7 @@ function DashboardDP({
     onClose: () => setPessoa(null)
   }));
 }
-const APP_VERSAO = '2026-12-10 (migrações até a 032)';
+const APP_VERSAO = '2026-12-23 (migrações até a 033)';
 const MENU = {
   get admin_rh() { return MENU.admin; },
   seg_trabalho: [['painel', 'Painel'], ['colaboradores', 'Colaboradores']],
